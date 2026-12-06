@@ -60,18 +60,28 @@ def parse_g1(path):
     ids = sorted(coord)
     xyz = np.array([coord[i] for i in ids], float)
 
+    # WSURFACE 头 4 个数 = [记录标识, 工况号, 段号, 总点数]：
+    #   段号 1 标识 1022；段号 2 标识 QY=218、ZC=314（不固定，故按段号识别）
     chunks = {}
     for r in recs:
         if r['name'] != 'WSURFACE': continue
         h = nums(lines[r['start']])
-        if h[0] not in (1022.0, 218.0): continue
+        if len(h) < 4: continue
+        seg = int(round(h[2]))
+        if seg not in (1, 2): continue
         case = int(round(h[1])); t = body(r)[4:]
+        if len(t) % 3: continue
         tri = np.array(t).reshape(-1, 3)
-        chunks.setdefault(case, {})[1 if h[0] == 1022.0 else 2] = tri[:, 1] + 1j * tri[:, 2]
+        if len(tri) == 0: continue
+        chunks.setdefault(case, {})[seg] = tri
     nc = max(chunks)
     eta = np.zeros((nc, len(ids)), complex)
     for c in range(1, nc + 1):
-        eta[c - 1] = np.concatenate([chunks[c][1], chunks[c].get(2, np.array([]))])
+        for seg in (1, 2):
+            tri = chunks[c].get(seg)
+            if tri is None: continue
+            idx = np.round(tri[:, 0]).astype(int) - 1
+            eta[c - 1, idx] = tri[:, 1] + 1j * tri[:, 2]
 
     mot = {}
     for r in recs:
@@ -297,14 +307,26 @@ def main():
     print('parsing T3 ...'); xyz, elno, etype, conn = parse_t3(a.t3)
     F = Field(g1, bus, xyz, elno, etype, conn, a.zoff)
     members = read_members(a.members)
+    # 成员坐标必须是水动力坐标（z=0 为静水面）；z>0 会被 Z0 截断到水面，载荷偏大
+    print('members (hydrodynamic z, z=0 = still water level):')
+    for m in members:
+        zz = [float(m['z1'])] + ([float(m['z2'])] if m['type'].lower() == 'rod' else [])
+        print('  %-6s %-6s z=%s  (submerged %s m)' % (
+            m['type'], m['id'], '/'.join('%.2f' % z for z in zz), '/'.join('%.2f' % (-z) for z in zz)))
+        if max(zz) > 0:
+            print('  [WARN] z>0 is above still water level; members.csv must use hydrodynamic z '
+                  '(z=0 at waterline), NOT structural z. --zoff applies only to T3 hull centroids.')
     nc = len(g1['period'])
+    # 工况排序为"周期在内、浪向在外"：推断每个浪向的周期数（QY=4、ZC=6）
+    per = np.round(np.asarray(g1['period'], float), 6)
+    nper = next(n for n in range(1, nc + 1) if np.array_equal(per, per[np.arange(nc) % n]))
     cases = list(range(nc)) if a.cases == 'all' else [int(x) - 1 for x in a.cases.split(',')]
     if a.max_cases: cases = cases[:a.max_cases]
 
     rows = []
     for ic in cases:
         c = F.case(ic)
-        rec = {'case': ic + 1, 'T': round(c.T, 3), 'heading': (ic // 4) * 15}
+        rec = {'case': ic + 1, 'T': round(c.T, 3), 'heading': (ic // nper) * 15}
         for m in members:
             t = m['type'].lower(); mid = m['id']
             p1 = np.array([float(m['x1']), float(m['y1']), float(m['z1'])])
