@@ -1,5 +1,5 @@
 ---
-name: sesam-new-member-wave-loads
+name: sesam-wave-field-reconstruct-load-for-new-structure
 description: "【仅在用户明确要求“给新增结构加载荷”时使用】基于已有 HydroD/Wadam 输出（G1.SIF 自由面波面 + L3.FEM 湿表面压力 + T3.FEM 几何），重建水下复波场，给旧模型没有记录的新增杆（Morison）和新增板（复压力）计算一阶波浪载荷，输出各工况 RE/IM。默认不给新增结构加载荷；不处理旧构件、不搬运旧 L3 载荷。触发词：给新增结构加载荷、新增杆加载荷、新增板加载荷、新构件波浪载荷、新杆新板、波场重建、局部斑块拟合、新结构水动力载荷。"
 version: v1.0.0
 ---
