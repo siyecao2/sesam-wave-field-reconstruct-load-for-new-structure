@@ -1,7 +1,7 @@
 ---
 name: sesam-wave-field-reconstruct-load-for-new-structure
 description: "【仅在用户明确要求“给新增结构加载荷”时使用】基于已有 HydroD/Wadam 输出（G1.SIF 自由面波面 + L3.FEM 湿表面压力 + T3.FEM 几何），重建水下复波场，给旧模型没有记录的新增杆（Morison）和新增板（复压力）计算一阶波浪载荷，输出各工况 RE/IM。默认不给新增结构加载荷；不处理旧构件、不搬运旧 L3 载荷。触发词：给新增结构加载荷、新增杆加载荷、新增板加载荷、新构件波浪载荷、新杆新板、波场重建、局部斑块拟合、新结构水动力载荷。"
-version: v1.1.0
+version: v1.2.0
 ---
 
 # 新增杆/板的波浪载荷（独立 skill）
@@ -92,6 +92,50 @@ plate,P1,20,0,-6,,,,,,16.0,0,1,0
 
 输出：每行一个工况，`case,T,heading` + 每个构件的 RE/IM 分量。
 
+## 5A. 从“含新结构的新 T3”自动加载荷（QY 实测）
+
+新结构已经建进 T3、但旧 L3 没有它的载荷时，用三个脚本：
+
+```powershell
+# 1) 识别真新增并算载荷（52 工况）
+python scripts\new_t3_members.py `
+  --old-t3 <WadamRun1>\T3.FEM --new-t3 <新模型>\T3.FEM `
+  --g1 <WadamRun1>\G1.SIF --l3 <WadamRun1>\L3.FEM `
+  --out-csv new_members_loads.csv --zoff 2.14899778
+
+# 2) 旧 L3 按几何映射到新 T3 + 追加新增构件记录 -> 新 L3
+python scripts\build_new_t3_l3.py `
+  --old-t3 <WadamRun1>\T3.FEM --new-t3 <新模型>\T3.FEM --l3 <WadamRun1>\L3.FEM `
+  --new-csv new_members_loads.csv --out L3_new.FEM `
+  --waterline 2.14899778 --report L3_mapping_report.txt
+
+# 3) GeniE 加载脚本（面载荷 + 线载荷，每工况拆 RE/IM）
+python scripts\make_genie_new_members_js.py `
+  --csv new_members_loads.csv --out genie_new_members.js --zoff 2.14899778
+```
+
+**识别口径**：新 T3 中“全部节点坐标都不在旧 T3 节点集合”的单元为候选；
+形心到旧单元形心 >0.5 m 才判为真新增（排除网格重划）。QY 实测：
+19,821 个候选里只有 1,803 个真新增，水下为梁 644 根 + 壳 559 个（18 m²）。
+
+**L3 编号**：SIF 10 §5.3.12，`GELMNT1` 第 2 字段 `ELNO`（1..N 连续）才是内部号，
+L3 必须写它；第 1 字段 `ELNOX` 是外部号，记录顺序也不等于内部号（QY 新 T3 有 21,456 条不同）。
+
+**新增记录格式**（与旧 L3 一致）：每条 24 B 物理记录，`[len][name8][payload][len]`；
+BEUSLO = 头(LLC,1,COMPLEX,0) + (ELNO,NDOF,INTNO,SIDE) + R(4) + I(4)；
+BELOAD1 = 头(LLC,1,COMPLEX,1) + (ELNO,L1=0,L2=0,NDOF=6) + R(6)+I(6)+4 填充。
+新记录插在 `IEND` 之前。
+
+**QY 实测（2026-12-06）**：旧 L3 2.9M 条记录，精确映射 2,727,762 / 就近 189,669 /
+丢失 10,411（0.36%，主要是被删除旧构件的 BELOAD1）；新增 63,115 条；
+输出 L3 319.9 MB、53 个工况、BEUSLO NDOF 只有 3/4。
+新增构件载荷量级：壳压 6~26 kPa，细角钢梁线载约 5 N/m（A≈2.1e-3 m²）。
+72 根 `elref=1` 无截面定义的梁（网衣细杆）A=0，未加载荷。
+
+**GeniE JS 限制**：面载荷用 `FootprintWetSurface(WS1)` + `Pressure2dJavascript`，
+要求新增板在模型里带湿表面属性；压力函数 2 m 外返回 0，不影响旧构件。
+线载荷用 `FootprintLine` 坐标版。
+
 ## 6. 验证状态（必须随结果一起告知用户）
 
 已验证：
@@ -107,11 +151,14 @@ plate,P1,20,0,-6,,,,,,16.0,0,1,0
   阻力项（与速度同相）解释，不构成相位错误。
 
 未闭合：
+- **新 L3（映射 + 新增记录）尚未经 Sestra 实跑**：格式、编号、NDOF 已自检通过，
+  但正式计算前必须用 Sestra 跑一遍并核对 `verify_l3` 类检查（记录类型、工况数、无效 ID）。
 - **与 `WADAM1.LIS` 4.3 总激振力的积分核对没有对上**：BEUSLO 积分合力换算无量纲因子后，
   52 工况幅值比 0.33~2.8、相位一致性差（LIS 总力含 Morison 与运动静水项，未拆清）。
   **绝对精度仍有隐患**，正式强度结论前应补定向 offbody 短算。
 - BELOAD1 反算只能给出等效 `D·Cm`，现有杆件的真实 D/Cm/Cd 未从模型拆出，
   阻力项未定量分离。
+- 旧 L3 映射丢失 10,411 条（0.36%），需对照 mapping report 确认都是被删除的旧构件。
 - 深度外推只保留传播模态 `Z0`；靠近结构 2 m 内才用实测压力混合。
 - 湿表面压力随机留出（80% 训练）在 QY 5 个代表工况（T=5.0~6.5 s、0~180°）上：
   中位 **2.7~9.1%**，但 p90 **143~700%**（尾部是压力梯度/遮蔽区的小压力点）；

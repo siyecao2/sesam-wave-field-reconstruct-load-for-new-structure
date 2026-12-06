@@ -256,7 +256,7 @@ class Case:
             bb = np.concatenate([b * wt, np.zeros(A.shape[1])])
             c, *_ = np.linalg.lstsq(A, bb, rcond=None)
             e0 = np.exp(-1j * self.k * (x[i] * np.cos(TH_HULL) + y[i] * np.sin(TH_HULL)))
-            out[i] = (np.r_[e0, 1.0] @ c) * self.Z(z[i]) / max(self.Z(np.mean(q[:, 2])), 1e-9)
+            out[i] = (np.r_[e0, 1.0] @ c) * self.Z(z[i])[0] / max(float(self.Z(np.mean(q[:, 2]))[0]), 1e-9)
         return out
 
     def pressure(self, x, y, z):
